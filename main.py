@@ -3,13 +3,13 @@
 """
 Навык Яндекс.Алисы → DeepSeek.
 Ноль внешних зависимостей (только stdlib), чтобы запускалось где угодно.
-
-Запуск:  DEEPSEEK_API_KEY=sk-... python main.py
-Порт:    PORT (по умолчанию 8000)
+Поддерживает "отложенные ответы" (async pattern) для обхода лимита Алисы в 4.5 секунды.
 """
 import json
 import os
 import ssl
+import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -17,6 +17,13 @@ DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/v1/ch
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 PORT = int(os.getenv("PORT", "8000"))
+
+# Сколько секунд основной поток ждет ответа от DeepSeek.
+# Должно быть меньше 4.5 сек (лимит Алисы) с небольшим запасом на сеть.
+ANSWER_WAIT_TIMEOUT = 4.0
+
+# Сколько времени хранить "зависший" ответ в кэше (5 минут).
+PENDING_TTL = 300
 
 SYSTEM_PROMPT = (
     "Ты — голосовой ассистент в умной колонке Яндекс.Станция. "
@@ -26,6 +33,36 @@ SYSTEM_PROMPT = (
 )
 
 SSL_CTX = ssl.create_default_context()
+
+# --- Хранилище отложенных ответов (thread-safe) ---
+_pending_lock = threading.Lock()
+_pending_answers = {}  # session_id -> {"status": "pending"|"ready"|"error", "text": str, "ts": float}
+
+EXIT_WORDS = {"пока", "выход", "хватит", "стоп", "завершить"}
+
+CONTINUE_WORDS = {
+    # базовые
+    "продолжи", "продолжай", "продолжить", "продолжение",
+    # "дальше" и вариации
+    "дальше", "далее", "что дальше",
+    # "повтори ответ"
+    "повтори ответ", "повтори", "повтори-ка", "ещё раз", "еще раз",
+    # "сообщи ответ"
+    "сообщи ответ", "сообщи", "скажи ответ", "озвучь ответ",
+    # "ответь"
+    "ответь", "ответ", "озвучь",
+    # разговорные
+    "что там", "ну что там", "где ответ", "какой ответ",
+}
+
+
+def cleanup_pending():
+    """Удаляет старые записи, чтобы не текла память."""
+    now = time.time()
+    with _pending_lock:
+        stale = [k for k, v in _pending_answers.items() if now - v["ts"] > PENDING_TTL]
+        for k in stale:
+            del _pending_answers[k]
 
 
 def ask_deepseek(text: str) -> str:
@@ -47,17 +84,39 @@ def ask_deepseek(text: str) -> str:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=40, context=SSL_CTX) as r:
+    with urllib.request.urlopen(req, timeout=60, context=SSL_CTX) as r:
         data = json.loads(r.read().decode("utf-8"))
     return data["choices"][0]["message"]["content"].strip()
 
 
-def alice_response(body: dict, text: str) -> dict:
+def _run_deepseek_in_background(session_id: str, text: str):
+    """Фоновая задача: получает ответ от DeepSeek и складывает его в кэш."""
+    try:
+        answer = ask_deepseek(text)
+        if len(answer) > 900:
+            answer = answer[:900] + "…"
+        with _pending_lock:
+            _pending_answers[session_id] = {
+                "status": "ready",
+                "text": answer,
+                "ts": time.time(),
+            }
+    except Exception as e:
+        print(f"Ошибка при запросе к DeepSeek: {e}")
+        with _pending_lock:
+            _pending_answers[session_id] = {
+                "status": "error",
+                "text": "DeepSeek не ответил. Попробуй спросить ещё раз.",
+                "ts": time.time(),
+            }
+
+
+def alice_response(text: str, end_session: bool = False) -> dict:
+    """Формирует корректный ответ для Алисы."""
     return {
-        "version": body.get("version", "1.0"),
-        "session": body.get("session", {}),
+        "version": "1.0",
         "response": {
-            "end_session": False,
+            "end_session": end_session,
             "text": text,
             "tts": text,
         },
@@ -65,7 +124,7 @@ def alice_response(body: dict, text: str) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):  # тише в логах
+    def log_message(self, *args):
         pass
 
     def _send(self, obj, status=200):
@@ -89,31 +148,97 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         req = body.get("request") or {}
+        session = body.get("session") or {}
+        session_id = session.get("session_id", "default")
 
         # ping при сохранении навыка в Яндекс.Диалогах
         if req.get("type") == "ping":
-            self._send(alice_response(body, ""))
+            self._send(alice_response(""))
             return
 
         text = (req.get("original_utterance") or req.get("command") or "").strip()
+        text_lower = text.lower()
+
+        # 1. Запуск навыка (пустой текст при новой сессии)
         if not text:
-            self._send(alice_response(body, "Не расслышала. Повтори, пожалуйста."))
+            if session.get("new"):
+                greeting = "Привет! Я твой личный помощник на базе DeepSeek. Готов отвечать на любые вопросы!"
+                self._send(alice_response(greeting))
+            else:
+                self._send(alice_response("Я вас не расслышала. Повторите, пожалуйста."))
             return
 
+        # 2. Команда выхода
+        if text_lower in EXIT_WORDS:
+            with _pending_lock:
+                _pending_answers.pop(session_id, None)
+            self._send(alice_response("До встречи! Если что, я всегда здесь.", end_session=True))
+            return
+
+        # 3. Команда "продолжи" — отдаем отложенный ответ
+        is_continue = (
+            text_lower in CONTINUE_WORDS
+            or any(phrase in text_lower for phrase in CONTINUE_WORDS if len(phrase) > 4)
+        )
+        if is_continue:
+            with _pending_lock:
+                entry = _pending_answers.get(session_id)
+
+            if not entry:
+                self._send(alice_response("Нечего продолжать. Задай новый вопрос."))
+                return
+
+            if entry["status"] == "pending":
+                self._send(alice_response("Ещё думаю. Скажи 'продолжи' через пару секунд."))
+                return
+
+            answer = entry["text"]
+            with _pending_lock:
+                _pending_answers.pop(session_id, None)
+            self._send(alice_response(answer))
+            return
+
+        # 4. Проверка ключа
         if not DEEPSEEK_API_KEY:
-            self._send(alice_response(body, "Не настроен ключ DeepSeek."))
+            self._send(alice_response("Не настроен ключ DeepSeek."))
             return
 
-        try:
-            answer = ask_deepseek(text)
-        except Exception:
-            self._send(alice_response(body, "DeepSeek не ответил. Попробуй ещё раз."))
-            return
+        # 5. Запускаем фоновый запрос и ждем не более ANSWER_WAIT_TIMEOUT секунд
+        cleanup_pending()
 
-        if len(answer) > 900:
-            answer = answer[:900] + "…"
+        with _pending_lock:
+            _pending_answers[session_id] = {
+                "status": "pending",
+                "text": "",
+                "ts": time.time(),
+            }
 
-        self._send(alice_response(body, answer))
+        worker = threading.Thread(
+            target=_run_deepseek_in_background,
+            args=(session_id, text),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(timeout=ANSWER_WAIT_TIMEOUT)
+
+        with _pending_lock:
+            entry = _pending_answers.get(session_id)
+
+        if entry and entry["status"] == "ready":
+            answer = entry["text"]
+            with _pending_lock:
+                _pending_answers.pop(session_id, None)
+            self._send(alice_response(answer))
+        elif entry and entry["status"] == "error":
+            answer = entry["text"]
+            with _pending_lock:
+                _pending_answers.pop(session_id, None)
+            self._send(alice_response(answer))
+        else:
+            # DeepSeek не уложился — оставляем "pending" в кэше
+            self._send(alice_response(
+                "DeepSeek задумался. Скажи 'продолжи', чтобы получить ответ."
+            ))
 
 
 def main():
