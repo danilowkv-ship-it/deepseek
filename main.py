@@ -105,26 +105,25 @@ def cleanup_all():
 
 
 # ============ DeepSeek ============
-
 def ask_deepseek(text: str, history: list) -> str:
     now = datetime.now()
-date_str = now.strftime('%d.%m.%Y')
-weekday_map = {
-    'Monday': 'понедельник', 'Tuesday': 'вторник', 'Wednesday': 'среда',
-    'Thursday': 'четверг', 'Friday': 'пятница', 'Saturday': 'суббота',
-    'Sunday': 'воскресенье',
-}
-weekday = weekday_map.get(now.strftime('%A'), now.strftime('%A'))
+    date_str = now.strftime('%d.%m.%Y')
+    weekday_map = {
+        'Monday': 'понедельник', 'Tuesday': 'вторник', 'Wednesday': 'среда',
+        'Thursday': 'четверг', 'Friday': 'пятница', 'Saturday': 'суббота',
+        'Sunday': 'воскресенье',
+    }
+    weekday = weekday_map.get(now.strftime('%A'), now.strftime('%A'))
 
-system_prompt_with_date = (
-    SYSTEM_PROMPT
-    + f" Сегодня {date_str}, {weekday}. Используй эту дату как текущую, "
-      f"когда речь идёт о «сегодня», «сейчас», «последние новости» и т.п."
-)
+    system_prompt_with_date = (
+        SYSTEM_PROMPT
+        + f" Сегодня {date_str}, {weekday}. Используй эту дату как текущую, "
+          f"когда речь идёт о «сегодня», «сейчас», «последние новости» и т.п."
+    )
 
-messages = [{"role": "system", "content": system_prompt_with_date}]
-messages.extend(history)
-messages.append({"role": "user", "content": text})
+    messages = [{"role": "system", "content": system_prompt_with_date}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": text})
     body = {
         "model": DEEPSEEK_MODEL,
         "messages": messages,
@@ -147,7 +146,6 @@ messages.append({"role": "user", "content": text})
     with urllib.request.urlopen(req, timeout=60, context=SSL_CTX) as r:
         data = json.loads(r.read().decode("utf-8"))
     return data["choices"][0]["message"]["content"].strip()
-
 
 def _run_deepseek_in_background(session_id: str, text: str, run_id: str):
     try:
