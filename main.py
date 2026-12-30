@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from datetime import datetime          # ← добавьте эту строку
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/v1/chat/completions")
