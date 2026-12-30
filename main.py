@@ -106,19 +106,23 @@ def cleanup_all():
 # ============ DeepSeek ============
 
 def ask_deepseek(text: str, history: list) -> str:
+    now = datetime.now()                                              # ← 1
+    reminder = f"{now.strftime('%Y-%m-%d')},{now.strftime('%A')},,App,en"  # ← 2
+
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages.extend(history)
+    messages.append({"role": "latest_reminder", "content": reminder})  # ← 3
     messages.append({"role": "user", "content": text})
     body = {
-    "model": DEEPSEEK_MODEL,
-    "messages": messages,
-    "max_tokens": 600,
-    "temperature": 0.7,
-    "thinking": {"type": "disabled"},   # ← поиск работает именно с отключённым «мышлением»
-    "tools": [
-        {"type": "deepseek_web_search"}  # ← объявляем встроенный поисковый инструмент
-    ],
-}
+        "model": DEEPSEEK_MODEL,
+        "messages": messages,
+        "max_tokens": 600,
+        "temperature": 0.7,
+        "thinking": {"type": "disabled"},
+        "tools": [
+            {"type": "deepseek_web_search"}
+        ],
+    }
     req = urllib.request.Request(
         DEEPSEEK_API_URL,
         data=json.dumps(body).encode("utf-8"),
