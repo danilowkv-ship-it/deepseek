@@ -107,13 +107,24 @@ def cleanup_all():
 # ============ DeepSeek ============
 
 def ask_deepseek(text: str, history: list) -> str:
-    now = datetime.now()                                              # ← 1
-    reminder = f"{now.strftime('%Y-%m-%d')},{now.strftime('%A')},,App,en"  # ← 2
+    now = datetime.now()
+date_str = now.strftime('%d.%m.%Y')
+weekday_map = {
+    'Monday': 'понедельник', 'Tuesday': 'вторник', 'Wednesday': 'среда',
+    'Thursday': 'четверг', 'Friday': 'пятница', 'Saturday': 'суббота',
+    'Sunday': 'воскресенье',
+}
+weekday = weekday_map.get(now.strftime('%A'), now.strftime('%A'))
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    messages.extend(history)
-    messages.append({"role": "latest_reminder", "content": reminder})  # ← 3
-    messages.append({"role": "user", "content": text})
+system_prompt_with_date = (
+    SYSTEM_PROMPT
+    + f" Сегодня {date_str}, {weekday}. Используй эту дату как текущую, "
+      f"когда речь идёт о «сегодня», «сейчас», «последние новости» и т.п."
+)
+
+messages = [{"role": "system", "content": system_prompt_with_date}]
+messages.extend(history)
+messages.append({"role": "user", "content": text})
     body = {
         "model": DEEPSEEK_MODEL,
         "messages": messages,
