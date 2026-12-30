@@ -215,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
                 clear_history(session_id)
                 with _pending_lock:
                     _pending_answers.pop(session_id, None)
-                greeting = "Привет! Я твой личный помощник на базе DeepSeek. Готов отвечать на любые вопросы и помню контекст беседы!"
+                greeting = "Привет! Я твой ассистент и умный чат на базе DeepSeek. Отвечаю на любые твои вопросы и помню контекст беседы!"
                 self._send(alice_response(greeting))
             else:
                 self._send(alice_response("Я вас не расслышала. Повторите, пожалуйста."))
