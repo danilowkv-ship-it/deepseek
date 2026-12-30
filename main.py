@@ -110,11 +110,15 @@ def ask_deepseek(text: str, history: list) -> str:
     messages.extend(history)
     messages.append({"role": "user", "content": text})
     body = {
-        "model": DEEPSEEK_MODEL,
-        "messages": messages,
-        "max_tokens": 600,
-        "temperature": 0.7,
-    }
+    "model": DEEPSEEK_MODEL,
+    "messages": messages,
+    "max_tokens": 600,
+    "temperature": 0.7,
+    "thinking": {"type": "disabled"},   # ← поиск работает именно с отключённым «мышлением»
+    "tools": [
+        {"type": "deepseek_web_search"}  # ← объявляем встроенный поисковый инструмент
+    ],
+}
     req = urllib.request.Request(
         DEEPSEEK_API_URL,
         data=json.dumps(body).encode("utf-8"),
